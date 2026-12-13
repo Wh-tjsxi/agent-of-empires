@@ -197,21 +197,23 @@ fn adapter_dir(app_dir: &Path, binary: &str) -> PathBuf {
         .join(&version[..version.len().min(16)])
 }
 
-fn bin_dir(app_dir: &Path, binary: &str) -> PathBuf {
-    adapter_dir(app_dir, binary)
+/// The path Install writes `binary` to, whether or not it exists yet.
+fn installed_bin_path(app_dir: &Path, binary: &str) -> PathBuf {
+    let base = adapter_dir(app_dir, binary)
         .join("node_modules")
         .join(".bin")
+        .join(binary);
+    if cfg!(windows) {
+        base.with_extension("cmd")
+    } else {
+        base
+    }
 }
 
 /// Absolute path to a bundled adapter binary if it exists on disk, else
 /// `None`.
 pub fn bundled_adapter_bin(app_dir: &Path, binary: &str) -> Option<PathBuf> {
-    let base = bin_dir(app_dir, binary).join(binary);
-    let candidate = if cfg!(windows) {
-        base.with_extension("cmd")
-    } else {
-        base
-    };
+    let candidate = installed_bin_path(app_dir, binary);
     candidate.is_file().then_some(candidate)
 }
 
@@ -687,14 +689,9 @@ pub(crate) mod test_fixtures {
     use super::*;
 
     pub(crate) fn touch_bin(app_dir: &Path, binary: &str) {
-        let bin = bin_dir(app_dir, binary);
-        std::fs::create_dir_all(&bin).unwrap();
-        let name = if cfg!(windows) {
-            format!("{binary}.cmd")
-        } else {
-            binary.to_string()
-        };
-        std::fs::write(bin.join(name), b"#!/usr/bin/env node\n").unwrap();
+        let bin = installed_bin_path(app_dir, binary);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(bin, b"#!/usr/bin/env node\n").unwrap();
     }
 
     /// Marks the install current, as a finished `install` does.

@@ -1885,6 +1885,7 @@ pub(super) async fn resolve_mcp_servers(
         cwd: paths.cwd,
         plugin_served: Vec::new(),
         unreachable_notified: Vec::new(),
+        ignores_mcp_servers: crate::acp::agent_profiles::resolve(adapter).ignores_mcp_servers,
         toggles: toggles.clone(),
     };
     (ctx.plugin_served, ctx.unreachable_notified) =
@@ -4944,10 +4945,14 @@ time.sleep(60)
                     .map(|(plugin, text)| (plugin, text.contains("does not expand")))
                     .collect();
                 skipped.sort();
+                let told: Vec<(String, bool)> = if agent == "pi" {
+                    Vec::new()
+                } else {
+                    vec![("acme.a".to_string(), true), ("acme.b".to_string(), true)]
+                };
                 assert_eq!(
-                    skipped,
-                    [("acme.a".to_string(), true), ("acme.b".to_string(), true)],
-                    "{agent}: each plugin is told its servers were skipped"
+                    skipped, told,
+                    "{agent}: each plugin is told its servers were skipped, unless the adapter ignores servers"
                 );
             }
             let requests = rewriter.requests.lock().unwrap();
