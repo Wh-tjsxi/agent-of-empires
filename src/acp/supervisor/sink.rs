@@ -881,6 +881,13 @@ mod tests {
             start_error().map(|e| (e.kind, e.message)),
             Some(("startup_failed".into(), "node missing".into()))
         );
+
+        // A launch that starts retires it, so a later failure doesn't report it.
+        let assigned = Event::AcpSessionAssigned {
+            acp_session_id: "a".into(),
+        };
+        sink.publish_persisted("s-1", 4, &assigned);
+        assert_eq!(start_error(), None);
     }
 
     /// With no writer thread, a purge that runs while a publication from the purged life is between

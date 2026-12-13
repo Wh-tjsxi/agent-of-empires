@@ -186,8 +186,8 @@ impl ControlStateCache {
         guard.as_ref().map(|c| c.state.sidebar_status())
     }
 
-    /// Record the launch failure `event` reports. A bare `AgentStartupError` only fills an
-    /// empty slot: one often follows the richer report of the same failure.
+    /// Record the launch failure `event` reports, or retire it once the launch starts. A bare
+    /// `AgentStartupError` doesn't replace its own launch's richer report, which it often follows.
     pub fn record_start_error(&self, session_id: &str, event: &Event) {
         let error = match event {
             Event::IncompatibleAgent { detail } => StartError {
@@ -220,6 +220,11 @@ impl ControlStateCache {
                     };
                     errors.insert(session_id.to_string(), (error, false));
                 }
+                return;
+            }
+            // The launch started, so a later failure must not carry its diagnosis.
+            Event::AcpSessionAssigned { .. } => {
+                self.clear_start_error(session_id);
                 return;
             }
             _ => return,
