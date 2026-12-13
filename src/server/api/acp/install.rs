@@ -177,7 +177,10 @@ pub async fn agent_install_info(
         return session_not_found();
     };
     let (agent, binary) = session_adapter(&state, &instance).await;
-    let binary = binary.ok();
+    // A host Session runs only aoe's own copy of a pinned adapter, never a global one.
+    let binary = binary
+        .ok()
+        .filter(|binary| instance.is_sandboxed() || !crate::acp::adapters::is_bundled(binary));
     let package = binary
         .as_deref()
         .and_then(crate::acp::install_hints::npm_package_for);
@@ -286,6 +289,15 @@ pub async fn install_agent(
             );
         }
     };
+    if !instance.is_sandboxed() && crate::acp::adapters::is_bundled(&binary) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "not_npm_installable",
+            format!(
+                "aoe installs its own copy of `{binary}` when the Session starts. Retry instead."
+            ),
+        );
+    }
     let Some(package) = crate::acp::install_hints::npm_package_for(&binary) else {
         let hint =
             crate::acp::install_hints::install_hint_for(&binary).unwrap_or("(see project docs)");
@@ -401,15 +413,8 @@ mod tests {
             "podman exec aoe-sandbox-sandboxe npm install -g @agentclientprotocol/claude-agent-acp@0.103.0";
         // Installs are off; the sandboxed session's container never ran, which wins.
         for (id, agent, name, command, npm, sandboxed, container) in [
-            (
-                "claude",
-                "claude",
-                "Claude Code",
-                Some(claude_npm),
-                true,
-                false,
-                None,
-            ),
+            // aoe installs its own copy of a pinned adapter for a host Session.
+            ("claude", "claude", "Claude Code", None, false, false, None),
             (
                 "opencode",
                 "opencode",
@@ -419,15 +424,7 @@ mod tests {
                 false,
                 None,
             ),
-            (
-                "override",
-                "codex",
-                "Codex",
-                Some("npm install -g @agentclientprotocol/codex-acp@latest"),
-                true,
-                false,
-                None,
-            ),
+            ("override", "codex", "Codex", None, false, false, None),
             (
                 "custom",
                 "my-wrapper",
@@ -542,7 +539,19 @@ mod tests {
             }
         }
 
-        // The loop leaves the setting on; a stopped container still refuses.
+        // The loop leaves the setting on. A host Session never gets a global copy of a
+        // pinned adapter, and a stopped container still refuses.
+        let host = install_agent(State(state.clone()), Path("claude".to_string()))
+            .await
+            .into_response();
+        assert_eq!(
+            host.status(),
+            StatusCode::BAD_REQUEST,
+            "host pinned adapter"
+        );
+        let host = axum::body::to_bytes(host.into_body(), 4096).await.unwrap();
+        let host: serde_json::Value = serde_json::from_slice(&host).unwrap();
+        assert_eq!(host["error"], "not_npm_installable");
         let body = fetch(state.clone(), "sandboxed").await.1;
         assert_eq!(body["install_allowed"], false, "stopped container");
         assert_eq!(body["install_blocked"], "container_not_running");

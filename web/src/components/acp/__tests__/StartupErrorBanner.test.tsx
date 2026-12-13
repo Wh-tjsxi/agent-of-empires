@@ -735,3 +735,27 @@ describe("StartupErrorBanner sandbox login", () => {
     expect(container.textContent).not.toContain("aoe acp doctor");
   });
 });
+
+describe("StartupErrorBanner for an adapter aoe installs", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [{ kind: "agent_cli_missing", agent: "Claude Code" }, "Claude Code isn't installed where the Daemon runs."],
+    [{ kind: "adapter_setup_failed", adapter: "claude-agent-acp" }, "aoe acp doctor --fix --adapter claude-agent-acp"],
+  ] as const)("names the fix for %o instead of an npm install", async (cause, says) => {
+    // Even an install-info that still offers npm doesn't bring back Install and retry.
+    const spy = stubApi({ info: json(claude({ install_allowed: true, install_blocked: null })) });
+    const { container, queryByRole } = render(
+      <StartupErrorBanner sessionId="s-1" acpWorkerState="absent" message={`${SPAWN_PREFIX}failed`} cause={cause} />,
+    );
+    await waitFor(() => expect(calls(spy, "/acp/install-info")).toBe(1));
+    expect(container.textContent).toContain(says);
+    expect(container.textContent).not.toContain("usually missing or out of date");
+    expect(container.textContent).not.toContain(CLAUDE_NPM);
+    expect(queryByRole("button", { name: "Install and retry" })).toBeNull();
+    expect(queryByRole("button", { name: "Retry" })).not.toBeNull();
+  });
+});

@@ -70,8 +70,7 @@ impl Detection {
             .collect();
         present_agents.sort();
         let gateway_credential = GatewayCredential::from_env(env);
-        let bundled_installed = app_dir
-            .is_some_and(|app_dir| crate::acp::adapters::runtime_is_ready(app_dir, BUNDLED_AGENT));
+        let bundled_installed = bundled_ready(app_dir);
         Self {
             present_agents,
             bundled_installed,

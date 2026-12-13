@@ -76,8 +76,9 @@ pub struct ControlStateCache {
     /// A seq per session whose sidebar status the next hydrate past it
     /// records, and that status once recorded.
     marks: Mutex<HashMap<String, (u64, Option<Status>)>>,
-    /// Why each session's latest launch failed, as plugins see it.
-    start_errors: Mutex<HashMap<String, StartError>>,
+    /// Why each session's latest launch failed, as plugins see it, and whether a
+    /// later launch has begun since, which lets any error it records replace this one.
+    start_errors: Mutex<HashMap<String, (StartError, bool)>>,
 }
 
 /// A session's launch failure: a machine-stable `kind`, the user-facing `message`, and how
@@ -209,18 +210,21 @@ impl ControlStateCache {
                 message,
                 cause: None,
             } => {
-                lock(&self.start_errors)
-                    .entry(session_id.to_string())
-                    .or_insert_with(|| StartError {
+                // A bare error keeps the richer report its own launch already recorded.
+                let mut errors = lock(&self.start_errors);
+                if errors.get(session_id).is_none_or(|(_, stale)| *stale) {
+                    let error = StartError {
                         kind: "startup_failed".into(),
                         message: message.clone(),
                         hint: None,
-                    });
+                    };
+                    errors.insert(session_id.to_string(), (error, false));
+                }
                 return;
             }
             _ => return,
         };
-        lock(&self.start_errors).insert(session_id.to_string(), error);
+        lock(&self.start_errors).insert(session_id.to_string(), (error, false));
     }
 
     /// Drop the session's start error as a new launch begins.
@@ -228,8 +232,18 @@ impl ControlStateCache {
         lock(&self.start_errors).remove(session_id);
     }
 
+    /// A launch begins: keep the error for a Retry that rolls back without one,
+    /// but let whatever this launch records replace it.
+    pub fn supersede_start_error(&self, session_id: &str) {
+        if let Some((_, stale)) = lock(&self.start_errors).get_mut(session_id) {
+            *stale = true;
+        }
+    }
+
     pub fn start_error(&self, session_id: &str) -> Option<StartError> {
-        lock(&self.start_errors).get(session_id).cloned()
+        lock(&self.start_errors)
+            .get(session_id)
+            .map(|(error, _)| error.clone())
     }
 
     /// Drop a session's fold and start error, and close its checkpoint gate.

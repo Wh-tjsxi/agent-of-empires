@@ -218,14 +218,28 @@ export function StartupErrorBanner({
   }, [sessionId, infoRequest]);
 
   const name = info?.display_name ?? AGENT_IN_MESSAGE.exec(message)?.[1] ?? "The agent";
+  // aoe installs a pinned adapter itself, so these causes name the fix instead of an npm install.
+  const pinned =
+    cause?.kind === "agent_cli_missing" ? (
+      <>
+        {cause.agent} isn't installed where the Daemon runs. Its ACP adapter drives the {cause.agent} CLI, so install it
+        there, then Retry.
+      </>
+    ) : cause?.kind === "adapter_setup_failed" ? (
+      <>
+        AoE couldn't install its copy of <Code>{cause.adapter}</Code>. Retry; if it fails again, run{" "}
+        <Code>aoe acp doctor --fix --adapter {cause.adapter}</Code> where the Daemon runs.
+      </>
+    ) : null;
   const specific = loginCase
     ? null
-    : specificRemediation(
+    : (pinned ??
+      specificRemediation(
         message,
         info?.agent ?? AGENT_IN_MESSAGE.exec(message)?.[1],
         name,
         info ? info.sandboxed === true : undefined,
-      );
+      ));
   const canInstall = !loginCase && !specific && info?.install_allowed === true && info.npm_installable;
   const busy = retryState === "retrying" || install.state === "installing";
 

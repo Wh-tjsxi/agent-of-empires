@@ -639,12 +639,16 @@ export interface ReducedState {
 export type StartupCause =
   | { kind: "container_missing" }
   | { kind: "sandbox_login_required"; command?: string; profile?: string }
-  | { kind: "sandbox_login_unsupported" };
+  | { kind: "sandbox_login_unsupported" }
+  | { kind: "adapter_setup_failed"; adapter: string }
+  | { kind: "agent_cli_missing"; agent: string };
 
 const STARTUP_CAUSE_KINDS: ReadonlyArray<string> = [
   "container_missing",
   "sandbox_login_required",
   "sandbox_login_unsupported",
+  "adapter_setup_failed",
+  "agent_cli_missing",
 ];
 
 /** `error` of the 409 a launch held until the sandbox login exists answers with. */
