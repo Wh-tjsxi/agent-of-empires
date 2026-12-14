@@ -34,7 +34,7 @@ Gemini CLI is deprecated upstream for individual accounts since 2026-06-18. Ente
 
 aoe pins the Claude, Codex, Pi and `aoe-agent` adapters and installs its own copy into the data directory the first time a Session needs one, downloading Node when none fits. It never runs a copy from your `PATH`; to run your own build, add a custom agent under `session.custom_agents` and point its `session.agent_acp_cmd` entry at the build. The Claude and Codex adapters drive the `claude` and `codex` CLIs you already have. Installing needs the network: on a host that will be offline, run `aoe acp doctor --fix --all-adapters` while it still has access, and set `acp.auto_install_adapters = false` so a Session start never tries to download. A package that ships the adapters prebuilt sets `AOE_ACP_ADAPTERS_DIR` to the directory holding their executables; aoe then runs those and installs nothing. See [Requirements](#requirements).
 
-Tools outside the registry (cursor, copilot, droid, hermes, kiro, qwen, antigravity and settl) use terminal view. Custom agents opt in with `agent_acp_cmd`, or inherit a supported base adapter through `agent_detect_as`. The inherited adapter does not execute the wrapper; pass account overrides explicitly. See [Configuration](guides/configuration.md#running-a-custom-agent-in-the-structured-view).
+Tools outside the registry (cursor, copilot, droid, hermes, kiro, qwen and antigravity) use terminal view. Custom agents opt in with `agent_acp_cmd`, or inherit a supported base adapter through `agent_detect_as`. The inherited adapter does not execute the wrapper; pass account overrides explicitly. See [Configuration](guides/configuration.md#running-a-custom-agent-in-the-structured-view).
 
 ### Provider credentials
 
