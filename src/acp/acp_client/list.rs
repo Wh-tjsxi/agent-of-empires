@@ -56,6 +56,12 @@ async fn list_with_timeout(
     // As at launch: the pinned adapter drives the user's agent CLI, not its own bundled one.
     super::inject_agent_cli_env(&mut config)
         .map_err(|e| ListSessionsError::Failed(e.to_string()))?;
+    // Import can come before any Session start, which is where the adapter installs.
+    if let Some(binary) = super::adapter_needing_setup(&config).await {
+        super::install_pinned_adapter(binary)
+            .await
+            .map_err(|e| ListSessionsError::Failed(e.to_string()))?;
+    }
     let (child, _, _prime_runtime) =
         spawn_subprocess(&config).map_err(|e| ListSessionsError::Failed(e.to_string()))?;
     let mut child = child;

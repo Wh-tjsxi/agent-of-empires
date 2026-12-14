@@ -190,7 +190,7 @@ pub async fn agent_install_info(
     // start it even when installs are off. Only dashboards that can't respawn come first.
     let install_blocked = match install_block(&state) {
         block @ Some(InstallBlock::ReadOnly | InstallBlock::Cityhall) => block,
-        _ if managed => Some(InstallBlock::Managed),
+        _ if managed => Some(managed_block()),
         _ if instance.is_sandboxed() && !container_running(&id).await => {
             Some(InstallBlock::ContainerNotRunning)
         }
@@ -224,6 +224,24 @@ pub enum InstallBlock {
     ContainerNotRunning,
     /// aoe installs its own copy when the Session starts.
     Managed,
+    /// aoe runs its own copy, which `acp.auto_install_adapters` off leaves to doctor.
+    AutoInstallOff,
+    /// aoe runs the copy in `AOE_ACP_ADAPTERS_DIR` and never installs one.
+    Prebuilt,
+}
+
+/// How a host Session gets its pinned adapter, which is never npm's.
+fn managed_block() -> InstallBlock {
+    if crate::acp::adapters::prebuilt_dir().is_some() {
+        InstallBlock::Prebuilt
+    } else if crate::session::Config::load_or_warn()
+        .acp
+        .auto_install_adapters
+    {
+        InstallBlock::Managed
+    } else {
+        InstallBlock::AutoInstallOff
+    }
 }
 
 /// Session-independent refusals of `install-agent`. `install-info` adds the
@@ -270,6 +288,16 @@ fn refusal(block: InstallBlock) -> Response {
             "not_npm_installable",
             "aoe installs its own copy of this adapter when the Session starts. Retry instead.",
         ),
+        InstallBlock::AutoInstallOff => api_error(
+            StatusCode::BAD_REQUEST,
+            "not_npm_installable",
+            "aoe runs its own copy of this adapter, and acp.auto_install_adapters is off. Run aoe acp doctor --fix, then retry.",
+        ),
+        InstallBlock::Prebuilt => api_error(
+            StatusCode::BAD_REQUEST,
+            "not_npm_installable",
+            "aoe runs this adapter from AOE_ACP_ADAPTERS_DIR. Replace it there, or unset the variable, then retry.",
+        ),
     }
 }
 
@@ -300,7 +328,7 @@ pub async fn install_agent(
         }
     };
     if !instance.is_sandboxed() && crate::acp::adapters::is_bundled(&binary) {
-        return refusal(InstallBlock::Managed);
+        return refusal(managed_block());
     }
     let Some(package) = crate::acp::install_hints::npm_package_for(&binary) else {
         let hint =
@@ -469,6 +497,17 @@ mod tests {
                 "{id}"
             );
         }
+
+        // Where aoe can't install its copy itself, the screen names the manual step.
+        crate::session::config::update_config(|c| c.acp.auto_install_adapters = false).unwrap();
+        assert_eq!(get("claude").await.1["install_blocked"], "auto_install_off");
+        let prebuilt = tempfile::tempdir().unwrap();
+        let _prebuilt = crate::session::test_support::EnvGuard::set(&[(
+            "AOE_ACP_ADAPTERS_DIR",
+            prebuilt.path(),
+        )]);
+        assert_eq!(get("claude").await.1["install_blocked"], "prebuilt");
+        drop(_prebuilt);
 
         assert_eq!(get("missing").await.0, StatusCode::NOT_FOUND);
 

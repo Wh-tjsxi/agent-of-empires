@@ -156,8 +156,9 @@ export function StartupErrorScreen({
   // A refused Update, cleared by the next detail, which arrives once the started container runs the adapter again.
   const [containerDownFor, setContainerDownFor] = useState<IncompatibleAgentDetail | null>(null);
 
-  // aoe installs its own copy at start, so a saved detail's global npm command no longer applies.
-  const managed = info?.install_blocked === "managed";
+  // aoe runs its own copy, so a saved detail's global npm command no longer applies.
+  const blocked = info?.install_blocked;
+  const managed = blocked === "managed" || blocked === "auto_install_off" || blocked === "prebuilt";
   const hostCommand = managed ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
   const manualCommand = sandboxed ? (info?.container_install_command ?? null) : hostCommand;
   // A sandboxed adapter npm can't install has no Daemon-built command; its hint runs in the container.
@@ -428,8 +429,22 @@ export function StartupErrorScreen({
             ) : managed ? (
               <Step n={1} title="Click Check again">
                 <p data-testid="startup-error-managed">
-                  AoE installs its own copy of {agent}'s adapter when the Session starts, so there's nothing to install
-                  by hand.
+                  {blocked === "prebuilt" ? (
+                    <>
+                      AoE runs {agent}'s adapter from <code>AOE_ACP_ADAPTERS_DIR</code>. Replace it there, or unset the
+                      variable, first.
+                    </>
+                  ) : blocked === "auto_install_off" ? (
+                    <>
+                      AoE runs its own copy of {agent}'s adapter, and <code>acp.auto_install_adapters</code> is off. Run{" "}
+                      <code>aoe acp doctor --fix</code> first.
+                    </>
+                  ) : (
+                    <>
+                      AoE installs its own copy of {agent}'s adapter when the Session starts, so there's nothing to
+                      install by hand.
+                    </>
+                  )}
                 </p>
               </Step>
             ) : manualWaitsOnContainer ? (
