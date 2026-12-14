@@ -119,7 +119,7 @@ async fn install_in_container(
     package: &str,
 ) -> Result<std::process::Output, Response> {
     if !container_running(session_id).await {
-        return Err(refusal(InstallBlock::ContainerNotRunning));
+        return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
 
     let [runtime_bin, args @ ..] = container_install_argv(session_id, package);
@@ -166,6 +166,8 @@ pub struct AgentInstallInfo {
     pub sandboxed: bool,
     /// The in-container install for a sandboxed session's npm adapter.
     pub container_install_command: Option<String>,
+    /// How to install aoe's copy of a pinned adapter while automatic installs are off.
+    pub doctor_command: Option<String>,
 }
 
 /// `GET /api/sessions/{id}/acp/install-info`
@@ -182,7 +184,9 @@ pub async fn agent_install_info(
         && binary
             .as_deref()
             .is_ok_and(crate::acp::adapters::is_bundled);
-    let binary = binary.ok().filter(|_| !managed);
+    let binary = binary.ok();
+    let pinned = binary.clone().filter(|_| managed);
+    let binary = binary.filter(|_| !managed);
     let package = binary
         .as_deref()
         .and_then(crate::acp::install_hints::npm_package_for);
@@ -210,6 +214,9 @@ pub async fn agent_install_info(
         container_install_command: package
             .filter(|_| instance.is_sandboxed())
             .map(|package| container_install_argv(&id, &package).join(" ")),
+        doctor_command: pinned
+            .filter(|_| install_blocked == Some(InstallBlock::AutoInstallOff))
+            .map(|adapter| doctor_command(&adapter)),
         agent,
     })
     .into_response()
@@ -228,6 +235,10 @@ pub enum InstallBlock {
     AutoInstallOff,
     /// aoe runs the copy in `AOE_ACP_ADAPTERS_DIR` and never installs one.
     Prebuilt,
+}
+
+fn doctor_command(adapter: &str) -> String {
+    format!("aoe acp doctor --fix --adapter {adapter}")
 }
 
 /// How a host Session gets its pinned adapter, which is never npm's.
@@ -266,10 +277,11 @@ fn install_gate(state: &AppState) -> Result<(), Response> {
     if let Some(resp) = read_only_block(state) {
         return Err(resp);
     }
-    install_block(state).map_or(Ok(()), |block| Err(refusal(block)))
+    install_block(state).map_or(Ok(()), |block| Err(refusal(block, None)))
 }
 
-fn refusal(block: InstallBlock) -> Response {
+/// `adapter` names the pinned adapter a managed refusal's recovery targets.
+fn refusal(block: InstallBlock, adapter: Option<&str>) -> Response {
     match block {
         InstallBlock::ReadOnly => crate::server::api::read_only_response(),
         InstallBlock::Cityhall => crate::server::api::cityhall_response(),
@@ -291,7 +303,10 @@ fn refusal(block: InstallBlock) -> Response {
         InstallBlock::AutoInstallOff => api_error(
             StatusCode::BAD_REQUEST,
             "not_npm_installable",
-            "aoe runs its own copy of this adapter, and acp.auto_install_adapters is off. Run aoe acp doctor --fix, then retry.",
+            format!(
+                "aoe runs its own copy of this adapter, and acp.auto_install_adapters is off. Run {}, then retry.",
+                doctor_command(adapter.unwrap_or("<adapter>"))
+            ),
         ),
         InstallBlock::Prebuilt => api_error(
             StatusCode::BAD_REQUEST,
@@ -328,7 +343,7 @@ pub async fn install_agent(
         }
     };
     if !instance.is_sandboxed() && crate::acp::adapters::is_bundled(&binary) {
-        return refusal(managed_block());
+        return refusal(managed_block(), Some(&binary));
     }
     let Some(package) = crate::acp::install_hints::npm_package_for(&binary) else {
         let hint =
@@ -493,6 +508,7 @@ mod tests {
                     },
                     "sandboxed": sandboxed,
                     "container_install_command": container,
+                    "doctor_command": null,
                 }),
                 "{id}"
             );
@@ -500,7 +516,12 @@ mod tests {
 
         // Where aoe can't install its copy itself, the screen names the manual step.
         crate::session::config::update_config(|c| c.acp.auto_install_adapters = false).unwrap();
-        assert_eq!(get("claude").await.1["install_blocked"], "auto_install_off");
+        let (_, body) = get("override").await;
+        assert_eq!(body["install_blocked"], "auto_install_off");
+        assert_eq!(
+            body["doctor_command"],
+            "aoe acp doctor --fix --adapter codex-acp"
+        );
         let prebuilt = tempfile::tempdir().unwrap();
         let _prebuilt = crate::session::test_support::EnvGuard::set(&[(
             "AOE_ACP_ADAPTERS_DIR",

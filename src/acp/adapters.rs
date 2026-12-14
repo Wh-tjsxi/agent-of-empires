@@ -707,6 +707,13 @@ pub(crate) mod test_fixtures {
         std::fs::write(bin, b"#!/usr/bin/env node\n").unwrap();
     }
 
+    /// The version dir `binary` installs into, and its lease file.
+    pub(crate) fn installed_dir(app_dir: &Path, binary: &str) -> (PathBuf, PathBuf) {
+        let dir = adapter_dir(app_dir, binary);
+        let lease = dir.join(LEASE_FILE);
+        (dir, lease)
+    }
+
     /// Marks the install current and publishes its lease, as a finished `install` does.
     pub(crate) fn write_digest(app_dir: &Path, binary: &str) {
         let adapter = lookup(binary).unwrap();

@@ -369,7 +369,7 @@ export function StartupErrorScreen({
                   </div>
                 </Step>
               </>
-            ) : side === "adapter_older" && detail.kind === "unsupported_protocol_version" ? (
+            ) : !managed && side === "adapter_older" && detail.kind === "unsupported_protocol_version" ? (
               <>
                 {protocolWaitsOnContainer && <Step n={1} title="Click Check again to start the container" />}
                 <Step
@@ -386,7 +386,7 @@ export function StartupErrorScreen({
                 </Step>
                 {!observer && <Step n={protocolWaitsOnContainer ? 3 : 2} title="Click Check again" />}
               </>
-            ) : detail.kind === "unsupported_protocol_version" ? (
+            ) : !managed && detail.kind === "unsupported_protocol_version" ? (
               <>
                 {protocolWaitsOnContainer && <Step n={1} title="Click Check again to start the container" />}
                 <Step
@@ -436,8 +436,11 @@ export function StartupErrorScreen({
                     </>
                   ) : blocked === "auto_install_off" ? (
                     <>
-                      AoE runs its own copy of {agent}'s adapter, and <code>acp.auto_install_adapters</code> is off. Run{" "}
-                      <code>aoe acp doctor --fix</code> first.
+                      AoE runs its own copy of {agent}'s adapter, and <code>acp.auto_install_adapters</code> is off. Run
+                      this first:
+                      {info?.doctor_command && (
+                        <CommandBlock command={info.doctor_command} testId="startup-error-doctor-command" />
+                      )}
                     </>
                   ) : (
                     <>

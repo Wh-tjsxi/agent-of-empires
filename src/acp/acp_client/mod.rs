@@ -134,6 +134,8 @@ pub struct AcpClient {
     pending_responders: PendingResponders,
     /// Kills an in-proc agent when the client drops.
     _child: Option<Arc<Mutex<tokio::process::Child>>>,
+    /// The pinned adapter version's lease, released after `_child` drops.
+    _adapter_lease: Option<std::fs::File>,
     /// The detached runner this client launched, which its lease owns.
     runner_pid: Option<u32>,
     pub(crate) native_store: Option<crate::session::ExecutionBinding>,
@@ -403,6 +405,7 @@ impl Launch {
             cmd_tx: Some(cmd_tx),
             pending_responders,
             _child: child,
+            _adapter_lease: None,
             runner_pid: None,
             native_store: None,
             connection_shutdown: shutdown,
@@ -430,6 +433,7 @@ impl AcpClient {
             cmd_tx,
             pending_responders: Arc::new(Mutex::new(HashMap::new())),
             _child: None,
+            _adapter_lease: None,
             runner_pid: None,
             native_store: None,
             connection_shutdown: tokio_util::sync::CancellationToken::new(),
@@ -776,7 +780,7 @@ impl AcpClient {
             return Ok(client);
         }
 
-        let (mut child, native_store, prime_runtime) = spawn_subprocess(&config)?;
+        let (mut child, native_store, prime_runtime, adapter_lease) = spawn_subprocess(&config)?;
         let stdin = child
             .stdin
             .take()
@@ -792,6 +796,7 @@ impl AcpClient {
         let transport = ByteStreams::new(write_half.compat_write(), read_half.compat());
         let events = mpsc::channel(64);
         let (mut client, ready_rx) = launch.start(events, transport, Some(child.clone()), None);
+        client._adapter_lease = adapter_lease;
         client._prime_runtime = prime_runtime.map(|mut guard| {
             guard.1 = Some(child.clone());
             guard

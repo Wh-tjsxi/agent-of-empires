@@ -1584,9 +1584,12 @@ pub mod structured {
         host_environment: &[(String, String)],
     ) -> Option<String> {
         crate::acp::adapters::is_bundled(command).then_some(())?;
+        // As at spawn: an inherited CLI override counts, and the configured pairs win.
+        let mut environment = crate::session::environment::inherited_host_env_for(config);
+        environment.extend_from_slice(host_environment);
         crate::acp::adapters::pinned_launch_block(
             command,
-            host_environment,
+            &environment,
             config.acp.auto_install_adapters,
         )
     }
@@ -2284,6 +2287,35 @@ mod tests {
                     "{label}: asked about hooks for a reachable adapter"
                 );
             }
+        }
+    }
+
+    /// A CLI override the Daemon passes on counts for a pinned adapter's create check, as
+    /// at spawn; one it doesn't pass on doesn't.
+    #[test]
+    #[serial_test::serial]
+    fn an_inherited_agent_cli_override_passes_the_structured_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let _home = crate::session::test_support::isolate_home(tmp.path())
+            .and_set("PATH", &empty)
+            .and_set("CODEX_PATH", tmp.path().join("codex"));
+        let _unset = crate::session::test_support::EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR"]);
+        let _fixed = crate::acp::acp_client::skip_fixed_search_dirs();
+        let choice = structured::StructuredChoice {
+            tool: "codex",
+            agent_name: None,
+            command_override: "",
+            sandboxed: false,
+            project_path: Some(tmp.path()),
+            preparation_hooks: &|| false,
+        };
+        for inherit in [true, false] {
+            let mut config = crate::session::Config::default();
+            config.session.inherit_host_environment = inherit;
+            let got = structured::validate_structured_choice_with(&choice, &config, &[], None);
+            assert_eq!(got.is_ok(), inherit, "inherit {inherit}: {got:?}");
         }
     }
 

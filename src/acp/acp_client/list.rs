@@ -62,7 +62,7 @@ async fn list_with_timeout(
             .await
             .map_err(|e| ListSessionsError::Failed(e.to_string()))?;
     }
-    let (child, _, _prime_runtime) =
+    let (child, _, _prime_runtime, _adapter_lease) =
         spawn_subprocess(&config).map_err(|e| ListSessionsError::Failed(e.to_string()))?;
     let mut child = child;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -240,6 +240,28 @@ done
                     .to_string()
             })
             .collect()
+    }
+
+    /// An in-process adapter leases its version until it is gone, so cleanup can't remove it.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_in_process_adapter_leases_its_version_while_it_runs() {
+        use crate::acp::adapters::test_fixtures::{installed_dir, touch_bin, write_digest};
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::session::test_support::isolate_home(dir.path());
+        let app = crate::session::get_app_dir().unwrap();
+        touch_bin(&app, "codex-acp");
+        write_digest(&app, "codex-acp");
+        let (version, lease) = installed_dir(&app, "codex-acp");
+        let script = version.join("agent.sh");
+        std::fs::write(&script, "exec sleep 30\n").unwrap();
+        let exclusive = || std::fs::File::open(&lease).unwrap().try_lock();
+        let spawned = spawn_subprocess(&reset_fake_spawn_config(&script, dir.path())).unwrap();
+        assert!(exclusive().is_err(), "cleanup could lock a running version");
+        let (mut child, _, _, held) = spawned;
+        child.kill().await.unwrap();
+        drop(held);
+        assert!(exclusive().is_ok());
     }
 
     /// Import prepares the agent CLI as a launch does, so a missing one is named before any spawn.

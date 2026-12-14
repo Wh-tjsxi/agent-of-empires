@@ -114,6 +114,20 @@ impl AcpError {
     }
 
     /// Why a bare adapter name could not launch.
+    /// `AOE_ACP_NODE` names a Node too old for `adapter`; only changing it helps.
+    pub(super) fn node_override_too_old(adapter: &str) -> Self {
+        AcpError::AdapterUnavailable {
+            adapter: adapter.to_string(),
+            reason: crate::acp::state::AdapterUnavailable::NodeOverrideTooOld,
+            message: format!(
+                "`{adapter}` needs Node {}.{} or newer, and AOE_ACP_NODE doesn't point at one. \
+                 Update or unset it, then retry",
+                crate::acp::node::MIN_NODE_MAJOR,
+                crate::acp::node::MIN_NODE_MINOR
+            ),
+        }
+    }
+
     pub(super) fn unresolved_adapter_spawn_error(
         err: &std::io::Error,
         config: &super::SpawnConfig,
@@ -132,19 +146,7 @@ impl AcpError {
                 Self::missing_binary_spawn_error(err, command, configured_path_source(config))
             }
             // doctor never replaces an AOE_ACP_NODE override, so name that first.
-            Unresolved::NodeTooOld
-                if std::env::var_os("AOE_ACP_NODE").is_some_and(|v| !v.is_empty()) =>
-            {
-                unavailable(
-                    Why::NodeOverrideTooOld,
-                    format!(
-                        "`{command}` needs Node {}.{} or newer, and AOE_ACP_NODE doesn't point at \
-                         one. Update or unset it, then retry",
-                        crate::acp::node::MIN_NODE_MAJOR,
-                        crate::acp::node::MIN_NODE_MINOR
-                    ),
-                )
-            }
+            Unresolved::NodeTooOld if node_overridden() => Self::node_override_too_old(command),
             Unresolved::NodeTooOld => unavailable(
                 Why::NodeTooOld,
                 format!(
@@ -204,6 +206,10 @@ impl AcpError {
 
 /// What set the PATH the agent is launched with, when it isn't the daemon's:
 /// the configured `environment`, or a `before_session` hook overlaying it.
+pub(super) fn node_overridden() -> bool {
+    std::env::var_os("AOE_ACP_NODE").is_some_and(|v| !v.is_empty())
+}
+
 fn configured_path_source(config: &super::SpawnConfig) -> Option<&'static str> {
     fn last_path<'a>(
         pairs: impl DoubleEndedIterator<Item = &'a (String, String)>,

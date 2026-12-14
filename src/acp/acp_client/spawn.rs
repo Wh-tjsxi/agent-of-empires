@@ -547,6 +547,7 @@ pub(super) fn spawn_subprocess(
         tokio::process::Child,
         Option<crate::session::ExecutionBinding>,
         Option<crate::process::prime::PrimeCleanupGuard>,
+        Option<std::fs::File>,
     ),
     AcpError,
 > {
@@ -577,6 +578,18 @@ pub(super) fn spawn_subprocess(
             );
             (config.spec.command.clone(), Vec::new())
         }
+    };
+
+    // Keeps another aoe sharing the app dir from removing this version while it runs.
+    let adapter_lease = match &app_dir {
+        Some(dir) => crate::acp::adapters::hold_version_lease(
+            dir,
+            &std::iter::once(spawn_command.clone())
+                .chain(config.spec.args.iter().cloned())
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|e| AcpError::Spawn(format!("lease the adapter version: {e}")))?,
+        None => None,
     };
 
     let mut cmd = tokio::process::Command::new(&spawn_command);
@@ -668,6 +681,7 @@ pub(super) fn spawn_subprocess(
         child,
         native_store,
         prime_runtime.map(|runtime| crate::process::prime::PrimeCleanupGuard(Some(runtime), None)),
+        adapter_lease,
     ))
 }
 
