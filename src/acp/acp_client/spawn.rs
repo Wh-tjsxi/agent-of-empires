@@ -685,6 +685,48 @@ pub(super) fn spawn_subprocess(
     ))
 }
 
+/// An in-process adapter's version lease, released only once the adapter has exited:
+/// dropping it kills the child and lets the lease go after the child is reaped.
+pub(super) struct AdapterLease {
+    lease: Option<std::fs::File>,
+    child: std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
+}
+
+impl AdapterLease {
+    pub(super) fn hold(
+        lease: Option<std::fs::File>,
+        child: &std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
+    ) -> Option<Self> {
+        Some(Self {
+            lease: Some(lease?),
+            child: child.clone(),
+        })
+    }
+}
+
+impl Drop for AdapterLease {
+    fn drop(&mut self) {
+        let Some(lease) = self.lease.take() else {
+            return;
+        };
+        let child = self.child.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    let _ = child.lock().await.kill().await;
+                    drop(lease);
+                });
+            }
+            Err(_) => {
+                if let Ok(mut child) = child.try_lock() {
+                    let _ = child.start_kill();
+                }
+                drop(lease);
+            }
+        }
+    }
+}
+
 /// An undrained stderr pipe fills and blocks the agent, which looks like a
 /// wedged handshake.
 fn drain_stderr(stderr: tokio::process::ChildStderr, command: String, pid: Option<u32>) {

@@ -134,8 +134,8 @@ pub struct AcpClient {
     pending_responders: PendingResponders,
     /// Kills an in-proc agent when the client drops.
     _child: Option<Arc<Mutex<tokio::process::Child>>>,
-    /// The pinned adapter version's lease, released after `_child` drops.
-    _adapter_lease: Option<std::fs::File>,
+    /// The pinned adapter version's lease, released once the in-proc agent has exited.
+    _adapter_lease: Option<spawn::AdapterLease>,
     /// The detached runner this client launched, which its lease owns.
     runner_pid: Option<u32>,
     pub(crate) native_store: Option<crate::session::ExecutionBinding>,
@@ -796,7 +796,7 @@ impl AcpClient {
         let transport = ByteStreams::new(write_half.compat_write(), read_half.compat());
         let events = mpsc::channel(64);
         let (mut client, ready_rx) = launch.start(events, transport, Some(child.clone()), None);
-        client._adapter_lease = adapter_lease;
+        client._adapter_lease = spawn::AdapterLease::hold(adapter_lease, &child);
         client._prime_runtime = prime_runtime.map(|mut guard| {
             guard.1 = Some(child.clone());
             guard

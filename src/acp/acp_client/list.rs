@@ -62,11 +62,14 @@ async fn list_with_timeout(
             .await
             .map_err(|e| ListSessionsError::Failed(e.to_string()))?;
     }
-    let (child, _, _prime_runtime, _adapter_lease) =
+    let (mut child, _, _prime_runtime, lease) =
         spawn_subprocess(&config).map_err(|e| ListSessionsError::Failed(e.to_string()))?;
-    let mut child = child;
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill().await;
+    let stdio = (child.stdin.take(), child.stdout.take());
+    let child = std::sync::Arc::new(tokio::sync::Mutex::new(child));
+    // A cancelled Import drops this, which kills the child before the lease goes.
+    let _lease = super::spawn::AdapterLease::hold(lease, &child);
+    let (Some(stdin), Some(stdout)) = stdio else {
+        let _ = child.lock().await.kill().await;
         return Err(ListSessionsError::Failed("agent has no stdio".into()));
     };
     let newest_first = NEWEST_FIRST_AGENTS.contains(&config.agent_key.as_str());
@@ -80,7 +83,7 @@ async fn list_with_timeout(
         })
         .await
         .unwrap_or_else(|e| Err(ListSessionsError::Failed(e.to_string())));
-    let _ = child.kill().await;
+    let _ = child.lock().await.kill().await;
     result
 }
 
@@ -242,10 +245,11 @@ done
             .collect()
     }
 
-    /// An in-process adapter leases its version until it is gone, so cleanup can't remove it.
+    /// A running in-process adapter holds its version's lease, and a cancelled Import
+    /// releases it only after the adapter has exited, so cleanup never removes a live one.
     #[tokio::test]
     #[serial_test::serial]
-    async fn an_in_process_adapter_leases_its_version_while_it_runs() {
+    async fn a_cancelled_import_releases_the_version_lease_after_its_adapter_exits() {
         use crate::acp::adapters::test_fixtures::{installed_dir, touch_bin, write_digest};
         let dir = tempfile::tempdir().unwrap();
         let _env = crate::session::test_support::isolate_home(dir.path());
@@ -253,15 +257,43 @@ done
         touch_bin(&app, "codex-acp");
         write_digest(&app, "codex-acp");
         let (version, lease) = installed_dir(&app, "codex-acp");
-        let script = version.join("agent.sh");
-        std::fs::write(&script, "exec sleep 30\n").unwrap();
-        let exclusive = || std::fs::File::open(&lease).unwrap().try_lock();
-        let spawned = spawn_subprocess(&reset_fake_spawn_config(&script, dir.path())).unwrap();
-        assert!(exclusive().is_err(), "cleanup could lock a running version");
-        let (mut child, _, _, held) = spawned;
-        child.kill().await.unwrap();
-        drop(held);
-        assert!(exclusive().is_ok());
+        let (script, pid_file) = (version.join("agent.sh"), dir.path().join("pid"));
+        std::fs::write(
+            &script,
+            format!("echo $$ > {}\nexec sleep 30\n", pid_file.display()),
+        )
+        .unwrap();
+        let exclusive = || std::fs::File::open(&lease).unwrap().try_lock().is_ok();
+        let config = reset_fake_spawn_config(&script, dir.path());
+        let owned = Owned::default();
+        let mut listing = Box::pin(list_with_timeout(config, &owned, Duration::from_secs(30)));
+        let pid = tokio::select! {
+            _ = &mut listing => panic!("the listing finished against a silent adapter"),
+            pid = async {
+                loop {
+                    match std::fs::read_to_string(&pid_file) {
+                        Ok(pid) if pid.ends_with('\n') => return pid.trim().to_string(),
+                        _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                    }
+                }
+            } => pid,
+        };
+        assert!(!exclusive(), "cleanup could lock a running version");
+        drop(listing);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !exclusive() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lease was never released"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "the lease went while the adapter still ran");
     }
 
     /// Import prepares the agent CLI as a launch does, so a missing one is named before any spawn.
