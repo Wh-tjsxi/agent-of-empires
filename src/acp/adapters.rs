@@ -386,6 +386,8 @@ pub fn install(
         return Err(AdapterError::BinaryMissing(binary.to_string()));
     }
 
+    // Published with its lease, so cleanup never finds a live version without one.
+    std::fs::write(tmp.join(LEASE_FILE), b"")?;
     // Completion marker, written last: an interrupted install never leaves
     // a matching digest behind.
     std::fs::write(
@@ -573,23 +575,34 @@ fn npm_ci_argv(node: &ResolvedNode, omit_optional: bool) -> Option<(PathBuf, Vec
 }
 
 /// Hold a shared lease on the version dir `argv` runs from, for as long as the
-/// returned file lives. `None` for anything outside aoe's installs.
-pub fn hold_version_lease(app_dir: &Path, argv: &[String]) -> Option<std::fs::File> {
+/// returned file lives. `Ok(None)` for anything outside aoe's installs, and an
+/// error once cleanup has removed the version, which then must not start.
+pub fn hold_version_lease(
+    app_dir: &Path,
+    argv: &[String],
+) -> std::io::Result<Option<std::fs::File>> {
     let root = bundled_adapters_dir(app_dir);
-    let version_dir = argv.iter().find_map(|arg| {
+    let Some(version_dir) = argv.iter().find_map(|arg| {
         let rest = Path::new(arg).strip_prefix(&root).ok()?;
         let mut parts = rest.components();
         let (binary, version) = (parts.next()?, parts.next()?);
         Some(root.join(binary).join(version))
-    })?;
+    }) else {
+        return Ok(None);
+    };
+    // Never created here: a lease made inside a dir being removed would protect nothing.
     let lease = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
         .write(true)
-        .open(version_dir.join(LEASE_FILE))
-        .ok()?;
-    lease.lock_shared().ok()?;
-    Some(lease)
+        .open(version_dir.join(LEASE_FILE))?;
+    lease.lock_shared()?;
+    // Cleanup may have held the lock through the removal this waited on.
+    if !version_dir.join(DIGEST_FILE).is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{} was removed", version_dir.display()),
+        ));
+    }
+    Ok(Some(lease))
 }
 
 /// Remove `binary`'s other versions that no runner holds, and the flat layout
@@ -615,18 +628,18 @@ fn remove_unused_versions(parent: &Path, current: &Path, binary: &str) {
         // Held through the removal, so no runner can lease the version midway.
         let mut _held = None;
         let removable = if is_version {
-            match std::fs::OpenOptions::new()
+            // Created if missing, so a runner that opens it next waits on this lock.
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
                 .write(true)
                 .open(path.join(LEASE_FILE))
-            {
-                Ok(lease) => {
+                .is_ok_and(|lease| {
                     lease.try_lock().is_ok() && {
                         _held = Some(lease);
                         true
                     }
-                }
-                Err(_) => true,
-            }
+                })
         } else {
             !*legacy_checked.get_or_insert_with(legacy_in_use)
         };
@@ -694,9 +707,10 @@ pub(crate) mod test_fixtures {
         std::fs::write(bin, b"#!/usr/bin/env node\n").unwrap();
     }
 
-    /// Marks the install current, as a finished `install` does.
+    /// Marks the install current and publishes its lease, as a finished `install` does.
     pub(crate) fn write_digest(app_dir: &Path, binary: &str) {
         let adapter = lookup(binary).unwrap();
+        std::fs::write(adapter_dir(app_dir, binary).join(LEASE_FILE), b"").unwrap();
         std::fs::write(
             adapter_dir(app_dir, binary).join(DIGEST_FILE),
             format!("{}\n", install_digest(adapter)),
@@ -887,7 +901,15 @@ mod tests {
             .join(binary)
             .to_string_lossy()
             .into_owned()];
-        let lease = hold_version_lease(&app_dir, &argv).expect("a runner leases its version");
+        // A version without a lease file yet still can't be leased into a removal.
+        assert!(
+            hold_version_lease(&app_dir, &argv).is_err(),
+            "no lease file"
+        );
+        std::fs::write(leased.join(LEASE_FILE), b"").unwrap();
+        let lease = hold_version_lease(&app_dir, &argv)
+            .unwrap()
+            .expect("a runner leases its version");
 
         remove_unused_versions(&parent, &current, binary);
         sweep_stale(&parent);
@@ -897,6 +919,12 @@ mod tests {
         drop(lease);
         remove_unused_versions(&parent, &current, binary);
         assert!(!leased.exists());
+        assert!(
+            hold_version_lease(&app_dir, &argv).is_err(),
+            "a removed version must not start"
+        );
+        let outside = ["/usr/bin/claude-agent-acp".to_string()];
+        assert!(hold_version_lease(&app_dir, &outside).unwrap().is_none());
     }
 
     /// Every relative import reachable from an in-tree adapter's entry must be

@@ -342,16 +342,27 @@ fn effective_env_value(cmd: &std::process::Command, key: &str) -> Option<String>
 }
 
 /// `dirs` first, then `path`, dropping any already present.
+/// `dirs` first, moved ahead of any later copy, so they win the lookup.
 pub(super) fn prepend_path_dirs(path: &std::ffi::OsStr, dirs: &[PathBuf]) -> std::ffi::OsString {
-    let existing: Vec<PathBuf> = std::env::split_paths(path).collect();
     let mut chain: Vec<PathBuf> = Vec::new();
-    for dir in dirs {
-        if !existing.contains(dir) && !chain.contains(dir) {
-            chain.push(dir.clone());
+    for dir in dirs.iter().cloned().chain(std::env::split_paths(path)) {
+        if !chain.contains(&dir) {
+            chain.push(dir);
         }
     }
-    chain.extend(existing);
     std::env::join_paths(&chain).unwrap_or_else(|_| path.to_os_string())
+}
+
+/// Prepend `dirs` to each configured `PATH`, which replaces the Daemon's in the child.
+pub(super) fn prepend_to_configured_path(environment: &mut [(String, String)], dirs: &[PathBuf]) {
+    if dirs.is_empty() {
+        return;
+    }
+    for (_, value) in environment.iter_mut().filter(|(key, _)| key == "PATH") {
+        *value = prepend_path_dirs(std::ffi::OsStr::new(value.as_str()), dirs)
+            .to_string_lossy()
+            .into_owned();
+    }
 }
 
 fn apply_stdio_env(
@@ -374,7 +385,9 @@ fn apply_stdio_env(
             warn!(target: "acp", key = %key, reason, "rejecting configured host environment key");
             continue;
         }
-        cmd.env(key, value);
+        let mut pair = [(key.clone(), value.clone())];
+        prepend_to_configured_path(&mut pair, extra_path_dirs);
+        cmd.env(key, &pair[0].1);
         keys.host.push(key.clone());
     }
     apply_claude_store_route(cmd.as_std_mut(), config);
@@ -821,6 +834,20 @@ mod tests {
             workspace_root_identity: None,
         });
         assert!(inherited_host_env_pairs(&config).is_empty());
+    }
+
+    /// The resolved Node and adapter dirs lead a configured PATH too, ahead of a later copy.
+    #[test]
+    fn stdio_env_keeps_the_resolved_dirs_first_on_a_configured_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = env_test_spawn_config(tmp.path().to_path_buf());
+        config.host_environment = vec![("PATH".into(), "/node20/bin:/managed/node/bin".into())];
+        let mut cmd = tokio::process::Command::new("/bin/true");
+        apply_stdio_env(&mut cmd, &config, &[PathBuf::from("/managed/node/bin")]);
+        assert_eq!(
+            effective_env_value(cmd.as_std(), "PATH").as_deref(),
+            Some("/managed/node/bin:/node20/bin")
+        );
     }
 
     /// The minted MCP credentials land in the in-process agent's environment last.

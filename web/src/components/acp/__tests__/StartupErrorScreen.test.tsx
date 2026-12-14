@@ -234,6 +234,16 @@ describe("StartupErrorScreen", () => {
     expect(getByTestId("startup-error-screen").getAttribute("role")).toBe("alert");
   });
 
+  it("a saved npm failure for an adapter AoE now installs itself offers only Check again", async () => {
+    const managed = info({ install_command: null, npm_installable: false, install_blocked: "managed" });
+    const { getByTestId, queryByTestId, container } = await renderScreen(incompatible(true), managed);
+    expect(getByTestId("startup-error-managed").textContent).toContain("AoE installs its own copy");
+    expect(container.textContent).not.toContain(CLAUDE_NPM);
+    expect(queryByTestId("startup-error-install-command")).toBeNull();
+    expect(buttons(getByTestId("startup-error-screen"))).toEqual(["Check again"]);
+    expectStepsNameRenderedButtons(getByTestId("startup-error-screen"), ["Click Check again"]);
+  });
+
   it("copies only the command from a catalogue hint and shows its note beside it", async () => {
     const { getByTestId, getByRole } = await renderScreen(incompatible(false, OPENCODE), opencode);
     const block = getByTestId("startup-error-install-command").parentElement!.parentElement!;

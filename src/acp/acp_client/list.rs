@@ -49,10 +49,13 @@ pub async fn list_native_sessions(
 }
 
 async fn list_with_timeout(
-    config: SpawnConfig,
+    mut config: SpawnConfig,
     owned: &Owned,
     step_timeout: Duration,
 ) -> Result<ImportableList, ListSessionsError> {
+    // As at launch: the pinned adapter drives the user's agent CLI, not its own bundled one.
+    super::inject_agent_cli_env(&mut config)
+        .map_err(|e| ListSessionsError::Failed(e.to_string()))?;
     let (child, _, _prime_runtime) =
         spawn_subprocess(&config).map_err(|e| ListSessionsError::Failed(e.to_string()))?;
     let mut child = child;
@@ -231,6 +234,25 @@ done
                     .to_string()
             })
             .collect()
+    }
+
+    /// Import prepares the agent CLI as a launch does, so a missing one is named before any spawn.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn listing_a_pinned_adapter_needs_its_agent_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let _env = crate::session::test_support::isolate_home(dir.path()).and_set("PATH", &empty);
+        let _unset =
+            crate::session::test_support::EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR", "CODEX_PATH"]);
+        let _fixed = crate::acp::acp_client::skip_fixed_search_dirs();
+        let mut config = reset_fake_spawn_config(&dir.path().join("agent.sh"), dir.path());
+        config.spec.command = "codex-acp".into();
+        let error = list_with_timeout(config, &Owned::default(), Duration::from_millis(1500))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Codex"), "{error}");
     }
 
     #[tokio::test]

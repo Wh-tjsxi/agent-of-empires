@@ -86,20 +86,23 @@ pub fn inject_agent_cli_env(config: &mut super::SpawnConfig) -> Result<(), super
     let Some(binary) = host_pinned_adapter(config) else {
         return Ok(());
     };
+    // The inherited layer is applied before `host_environment`, which outranks it.
+    let environment: Vec<(String, String)> = super::spawn::inherited_host_env_pairs(config)
+        .into_iter()
+        .chain(config.host_environment.iter().cloned())
+        .collect();
     let cli =
-        crate::acp::adapters::agent_cli_env(binary, &config.host_environment).map_err(|error| {
-            match error {
-                crate::acp::adapters::AdapterError::AgentCliMissing { display_name, .. } => {
-                    super::AcpError::AgentCliMissing {
-                        agent: display_name.to_string(),
-                        message: error.to_string(),
-                    }
+        crate::acp::adapters::agent_cli_env(binary, &environment).map_err(|error| match error {
+            crate::acp::adapters::AdapterError::AgentCliMissing { display_name, .. } => {
+                super::AcpError::AgentCliMissing {
+                    agent: display_name.to_string(),
+                    message: error.to_string(),
                 }
-                error => setup_error(binary, error),
             }
+            error => setup_error(binary, error),
         })?;
     if let Some((key, path)) = cli {
-        if !config.host_environment.iter().any(|(k, _)| k == key) {
+        if !environment.iter().any(|(k, _)| k == key) {
             let value = path.to_string_lossy().into_owned();
             config.host_environment.push((key.to_string(), value));
         }
@@ -270,6 +273,47 @@ fn push_subdirs(out: &mut Vec<std::path::PathBuf>, root: &std::path::Path, leaf:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent CLI comes from the configured layer, then the inherited one, then a PATH
+    /// lookup; only a looked-up path is injected.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn inject_agent_cli_env_keeps_an_override_from_either_layer() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        crate::session::test_support::write_stub_adapter(&bin, "codex");
+        let _env = crate::session::test_support::isolate_home(tmp.path())
+            .and_set("PATH", &bin)
+            .and_set("CODEX_PATH", "/opt/inherited/codex");
+        let _unset = crate::session::test_support::EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR"]);
+        let _fixed = skip_fixed_search_dirs();
+        let injected = |inherit: bool, configured: &[(&str, &str)]| {
+            crate::session::config::update_config(|c| c.session.inherit_host_environment = inherit)
+                .unwrap();
+            let mut config =
+                super::super::test_helpers::reset_fake_spawn_config(&bin.join("codex"), tmp.path());
+            config.spec.command = "codex-acp".into();
+            config.host_environment = configured
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let before = config.host_environment.len();
+            inject_agent_cli_env(&mut config).unwrap();
+            config.host_environment[before..].to_vec()
+        };
+        assert_eq!(injected(true, &[]), [], "inherited CODEX_PATH is kept");
+        assert_eq!(injected(true, &[("CODEX_PATH", "/opt/configured")]), []);
+        assert_eq!(
+            injected(false, &[]),
+            [(
+                "CODEX_PATH".to_string(),
+                bin.join("codex").display().to_string()
+            )],
+            "without passthrough the CLI is looked up"
+        );
+    }
 
     /// A pinned adapter starts only from aoe's current copy, even with a copy
     /// on PATH; anything else resolves from PATH (#1048: also without an app dir).

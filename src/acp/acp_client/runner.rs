@@ -343,7 +343,7 @@ pub(super) async fn spawn_runner_detached(
     // the adapter only: they ride a carrier key the runner strips and applies to
     // its child, because HOME, PATH or XDG_CONFIG_HOME set on the runner itself
     // would move its worker registry (#1383) or change which binary it loads.
-    let host_environment = carrier_environment(config, sandbox_argv.is_some());
+    let mut host_environment = carrier_environment(config, sandbox_argv.is_some());
     refuse_unresolved_adapter(
         config,
         resolution.as_ref().and_then(|r| r.as_ref().err()),
@@ -360,6 +360,7 @@ pub(super) async fn spawn_runner_detached(
             ),
             (None, None) => (config.spec.command.clone(), Vec::new()),
         };
+    super::spawn::prepend_to_configured_path(&mut host_environment, &extra_path_dirs);
 
     let launch_config = if config.proxy.is_some() {
         Some(write_proxy_launch_config(config, &session_id)?)
@@ -1111,7 +1112,7 @@ mod tests {
             )
             .err()
             .map(|e| match e {
-                AcpError::Spawn(msg) => msg,
+                AcpError::Spawn(msg) | AcpError::AdapterUnavailable { message: msg, .. } => msg,
                 other => panic!("{label}: unexpected {other:?}"),
             });
             match (&got, expected) {

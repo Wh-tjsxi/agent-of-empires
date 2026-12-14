@@ -1301,6 +1301,15 @@ pub(super) fn publish_rejection(err: &AcpError, mut publish: impl FnMut(Event)) 
                 agent: agent.clone(),
             }),
         }),
+        AcpError::AdapterUnavailable {
+            adapter, reason, ..
+        } => publish(Event::AgentStartupError {
+            message: err.to_string(),
+            cause: Some(crate::acp::state::StartupCause::AdapterUnavailable {
+                adapter: adapter.clone(),
+                reason: *reason,
+            }),
+        }),
         AcpError::AdapterSetup { adapter, .. } => publish(Event::AgentStartupError {
             message: err.to_string(),
             cause: Some(crate::acp::state::StartupCause::AdapterSetupFailed {

@@ -376,7 +376,28 @@ pub enum StartupCause {
     AdapterSetupFailed { adapter: String },
     /// The agent CLI the adapter drives, named by `agent`, isn't installed where the Daemon runs.
     AgentCliMissing { agent: String },
+    /// aoe's copy of `adapter` can't start until the user acts on `reason`.
+    AdapterUnavailable {
+        adapter: String,
+        reason: AdapterUnavailable,
+    },
     /// A cause a newer daemon wrote that this reader does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a pinned adapter can't start without a step from the user.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterUnavailable {
+    /// Not installed, and `acp.auto_install_adapters` is off.
+    AutoInstallOff,
+    /// Missing from `AOE_ACP_ADAPTERS_DIR`, which replaces aoe's installs.
+    NotInAdaptersDir,
+    /// The Node aoe found can't run its sources.
+    NodeTooOld,
+    /// `AOE_ACP_NODE` names a Node too old to run its sources.
+    NodeOverrideTooOld,
     #[serde(other)]
     Unknown,
 }
@@ -398,6 +419,18 @@ impl StartupCause {
                 "Retry; if it fails again, run `aoe acp doctor --fix --adapter {adapter}`"
             )),
             Self::AgentCliMissing { agent } => Some(format!("Install {agent}, then Retry")),
+            Self::AdapterUnavailable { adapter, reason } => match reason {
+                AdapterUnavailable::AutoInstallOff | AdapterUnavailable::NodeTooOld => Some(
+                    format!("Run `aoe acp doctor --fix --adapter {adapter}`, then Retry"),
+                ),
+                AdapterUnavailable::NotInAdaptersDir => Some(format!(
+                    "Add `{adapter}` to AOE_ACP_ADAPTERS_DIR, then Retry"
+                )),
+                AdapterUnavailable::NodeOverrideTooOld => {
+                    Some("Point AOE_ACP_NODE at a newer Node or unset it, then Retry".into())
+                }
+                AdapterUnavailable::Unknown => None,
+            },
             Self::SandboxLoginRequired { tool: None, .. }
             | Self::ContainerMissing
             | Self::SandboxLoginUnsupported

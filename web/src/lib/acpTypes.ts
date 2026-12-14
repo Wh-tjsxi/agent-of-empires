@@ -641,7 +641,16 @@ export type StartupCause =
   | { kind: "sandbox_login_required"; command?: string; profile?: string }
   | { kind: "sandbox_login_unsupported" }
   | { kind: "adapter_setup_failed"; adapter: string }
-  | { kind: "agent_cli_missing"; agent: string };
+  | { kind: "agent_cli_missing"; agent: string }
+  | { kind: "adapter_unavailable"; adapter: string; reason: AdapterUnavailableReason };
+
+/** Mirrors `AdapterUnavailable`; a newer Daemon's reason arrives as `unknown`. */
+export type AdapterUnavailableReason =
+  | "auto_install_off"
+  | "not_in_adapters_dir"
+  | "node_too_old"
+  | "node_override_too_old"
+  | "unknown";
 
 const STARTUP_CAUSE_KINDS: ReadonlyArray<string> = [
   "container_missing",
@@ -649,6 +658,7 @@ const STARTUP_CAUSE_KINDS: ReadonlyArray<string> = [
   "sandbox_login_unsupported",
   "adapter_setup_failed",
   "agent_cli_missing",
+  "adapter_unavailable",
 ];
 
 /** `error` of the 409 a launch held until the sandbox login exists answers with. */

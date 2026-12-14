@@ -156,13 +156,15 @@ export function StartupErrorScreen({
   // A refused Update, cleared by the next detail, which arrives once the started container runs the adapter again.
   const [containerDownFor, setContainerDownFor] = useState<IncompatibleAgentDetail | null>(null);
 
-  const hostCommand = ("install_command" in detail ? detail.install_command : null) ?? null;
+  // aoe installs its own copy at start, so a saved detail's global npm command no longer applies.
+  const managed = info?.install_blocked === "managed";
+  const hostCommand = managed ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
   const manualCommand = sandboxed ? (info?.container_install_command ?? null) : hostCommand;
   // A sandboxed adapter npm can't install has no Daemon-built command; its hint runs in the container.
   const containerHint = sandboxed && !manualCommand ? hostCommand : null;
   // Read-only and CityHall dashboards can neither install nor respawn.
   const observer = info?.install_blocked === "read_only" || info?.install_blocked === "cityhall";
-  const webInstall = !observer && "auto_install" in detail && detail.auto_install;
+  const webInstall = !observer && !managed && "auto_install" in detail && detail.auto_install;
   const allowed = info?.install_allowed === true;
   // Only the Update steps wait on the container; manual and protocol steps keep their own.
   const containerDown =
@@ -224,7 +226,7 @@ export function StartupErrorScreen({
   };
   const primary = containerDown ? startContainer : webInstall ? update : checkAgain;
   // AoE can't install this adapter itself, as opposed to a dashboard that may not.
-  const notInstallable = !observer && "auto_install" in detail && !detail.auto_install;
+  const notInstallable = !observer && !managed && "auto_install" in detail && !detail.auto_install;
   const allowStep = (
     <Step n={1} id={stepOneId} title="Allow installs from the Web dashboard">
       Turn on {SETTING_PATH}. The install runs <Code>npm install</Code> as the Daemon's user.
@@ -423,6 +425,13 @@ export function StartupErrorScreen({
                   </Step>
                 )}
               </>
+            ) : managed ? (
+              <Step n={1} title="Click Check again">
+                <p data-testid="startup-error-managed">
+                  AoE installs its own copy of {agent}'s adapter when the Session starts, so there's nothing to install
+                  by hand.
+                </p>
+              </Step>
             ) : manualWaitsOnContainer ? (
               <>
                 <Step n={1} title="Click Check again to start the container" />

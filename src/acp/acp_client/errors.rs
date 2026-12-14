@@ -14,6 +14,13 @@ pub enum AcpError {
     /// The agent CLI a pinned adapter drives, such as `claude`, isn't installed.
     #[error("{message}")]
     AgentCliMissing { agent: String, message: String },
+    /// aoe's copy of a pinned adapter can't start until the user acts on `reason`.
+    #[error("agent spawn failed: {message}")]
+    AdapterUnavailable {
+        adapter: String,
+        reason: crate::acp::state::AdapterUnavailable,
+        message: String,
+    },
     /// Its own variant because POSIX cannot tell a missing cwd from a missing
     /// binary at the libc level, and the UI needs a different banner (#1089).
     #[error("project path no longer exists: {path}")]
@@ -111,7 +118,13 @@ impl AcpError {
         reason: &super::resolve_command::Unresolved,
     ) -> Self {
         use super::resolve_command::Unresolved;
+        use crate::acp::state::AdapterUnavailable as Why;
         let command = config.spec.command.as_str();
+        let unavailable = |reason: Why, message: String| AcpError::AdapterUnavailable {
+            adapter: command.to_string(),
+            reason,
+            message,
+        };
         match reason {
             Unresolved::NotBare | Unresolved::NotFound => {
                 Self::missing_binary_spawn_error(err, command, configured_path_source(config))
@@ -120,28 +133,41 @@ impl AcpError {
             Unresolved::NodeTooOld
                 if std::env::var_os("AOE_ACP_NODE").is_some_and(|v| !v.is_empty()) =>
             {
-                AcpError::Spawn(format!(
-                    "`{command}` needs Node {}.{} or newer, and AOE_ACP_NODE doesn't point at \
-                     one. Update or unset it, then retry",
+                unavailable(
+                    Why::NodeOverrideTooOld,
+                    format!(
+                        "`{command}` needs Node {}.{} or newer, and AOE_ACP_NODE doesn't point at \
+                         one. Update or unset it, then retry",
+                        crate::acp::node::MIN_NODE_MAJOR,
+                        crate::acp::node::MIN_NODE_MINOR
+                    ),
+                )
+            }
+            Unresolved::NodeTooOld => unavailable(
+                Why::NodeTooOld,
+                format!(
+                    "`{command}` needs Node {}.{} or newer. Run aoe acp doctor --fix --adapter \
+                     {command}, which downloads it",
                     crate::acp::node::MIN_NODE_MAJOR,
                     crate::acp::node::MIN_NODE_MINOR
-                ))
-            }
-            Unresolved::NodeTooOld => AcpError::Spawn(format!(
-                "`{command}` needs Node {}.{} or newer. Run aoe acp doctor --fix --adapter \
-                 {command}, which downloads it",
-                crate::acp::node::MIN_NODE_MAJOR,
-                crate::acp::node::MIN_NODE_MINOR
-            )),
+                ),
+            ),
             Unresolved::NotInstalled => match crate::acp::adapters::prebuilt_dir() {
-                Some(dir) => AcpError::Spawn(format!(
-                    "`{command}` isn't in AOE_ACP_ADAPTERS_DIR ({})",
-                    dir.display()
-                )),
-                None => AcpError::Spawn(format!(
-                    "aoe's copy of `{command}` isn't installed, and acp.auto_install_adapters \
-                     is off. Install it with: aoe acp doctor --fix --adapter {command}"
-                )),
+                Some(dir) => unavailable(
+                    Why::NotInAdaptersDir,
+                    format!(
+                        "`{command}` isn't in AOE_ACP_ADAPTERS_DIR ({})",
+                        dir.display()
+                    ),
+                ),
+                None => unavailable(
+                    Why::AutoInstallOff,
+                    format!(
+                        "aoe's copy of `{command}` isn't installed, and \
+                         acp.auto_install_adapters is off. Install it with: aoe acp doctor \
+                         --fix --adapter {command}"
+                    ),
+                ),
             },
         }
     }
@@ -218,6 +244,41 @@ pub(super) fn acp_error_from_value(error: serde_json::Value) -> agent_client_pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each way a pinned adapter can't start names its own reason, which picks the banner's fix.
+    #[test]
+    #[serial_test::serial]
+    fn an_unavailable_pinned_adapter_names_why() {
+        use super::super::resolve_command::Unresolved;
+        use crate::acp::state::AdapterUnavailable as Why;
+        use crate::session::test_support::EnvGuard;
+        let mut config = super::super::test_helpers::env_test_spawn_config(std::env::temp_dir());
+        config.spec.command = "codex-acp".into();
+        let why = |reason: &Unresolved| match AcpError::unresolved_adapter_spawn_error(
+            &std::io::Error::from(std::io::ErrorKind::NotFound),
+            &config,
+            reason,
+        ) {
+            AcpError::AdapterUnavailable {
+                adapter, reason, ..
+            } => {
+                assert_eq!(adapter, "codex-acp");
+                reason
+            }
+            other => panic!("expected AdapterUnavailable, got {other:?}"),
+        };
+        {
+            let _env = EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR", "AOE_ACP_NODE"]);
+            assert_eq!(why(&Unresolved::NotInstalled), Why::AutoInstallOff);
+            assert_eq!(why(&Unresolved::NodeTooOld), Why::NodeTooOld);
+        }
+        let _env = EnvGuard::set(&[
+            ("AOE_ACP_ADAPTERS_DIR", "/opt/adapters"),
+            ("AOE_ACP_NODE", "/opt/node18/bin/node"),
+        ]);
+        assert_eq!(why(&Unresolved::NotInstalled), Why::NotInAdaptersDir);
+        assert_eq!(why(&Unresolved::NodeTooOld), Why::NodeOverrideTooOld);
+    }
 
     fn spawn_message(error: AcpError) -> String {
         match error {

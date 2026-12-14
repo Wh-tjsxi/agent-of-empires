@@ -178,9 +178,11 @@ pub async fn agent_install_info(
     };
     let (agent, binary) = session_adapter(&state, &instance).await;
     // A host Session runs only aoe's own copy of a pinned adapter, never a global one.
-    let binary = binary
-        .ok()
-        .filter(|binary| instance.is_sandboxed() || !crate::acp::adapters::is_bundled(binary));
+    let managed = !instance.is_sandboxed()
+        && binary
+            .as_deref()
+            .is_ok_and(crate::acp::adapters::is_bundled);
+    let binary = binary.ok().filter(|_| !managed);
     let package = binary
         .as_deref()
         .and_then(crate::acp::install_hints::npm_package_for);
@@ -188,6 +190,7 @@ pub async fn agent_install_info(
     // start it even when installs are off. Only dashboards that can't respawn come first.
     let install_blocked = match install_block(&state) {
         block @ Some(InstallBlock::ReadOnly | InstallBlock::Cityhall) => block,
+        _ if managed => Some(InstallBlock::Managed),
         _ if instance.is_sandboxed() && !container_running(&id).await => {
             Some(InstallBlock::ContainerNotRunning)
         }
@@ -219,6 +222,8 @@ pub enum InstallBlock {
     Cityhall,
     SettingOff,
     ContainerNotRunning,
+    /// aoe installs its own copy when the Session starts.
+    Managed,
 }
 
 /// Session-independent refusals of `install-agent`. `install-info` adds the
@@ -260,6 +265,11 @@ fn refusal(block: InstallBlock) -> Response {
             "container_not_running",
             "The session's sandbox container is not running. Open the session (which starts its container) and try again.",
         ),
+        InstallBlock::Managed => api_error(
+            StatusCode::BAD_REQUEST,
+            "not_npm_installable",
+            "aoe installs its own copy of this adapter when the Session starts. Retry instead.",
+        ),
     }
 }
 
@@ -290,13 +300,7 @@ pub async fn install_agent(
         }
     };
     if !instance.is_sandboxed() && crate::acp::adapters::is_bundled(&binary) {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "not_npm_installable",
-            format!(
-                "aoe installs its own copy of `{binary}` when the Session starts. Retry instead."
-            ),
-        );
+        return refusal(InstallBlock::Managed);
     }
     let Some(package) = crate::acp::install_hints::npm_package_for(&binary) else {
         let hint =
@@ -411,9 +415,9 @@ mod tests {
         let claude_npm = "npm install -g @agentclientprotocol/claude-agent-acp@latest";
         let in_container =
             "podman exec aoe-sandbox-sandboxe npm install -g @agentclientprotocol/claude-agent-acp@0.103.0";
-        // Installs are off; the sandboxed session's container never ran, which wins.
+        // Installs are off; the sandboxed session's container never ran, which wins, and aoe
+        // installs its own copy of a pinned adapter for a host Session.
         for (id, agent, name, command, npm, sandboxed, container) in [
-            // aoe installs its own copy of a pinned adapter for a host Session.
             ("claude", "claude", "Claude Code", None, false, false, None),
             (
                 "opencode",
@@ -454,7 +458,11 @@ mod tests {
                     "install_command": command,
                     "npm_installable": npm,
                     "install_allowed": false,
-                    "install_blocked": if sandboxed { "container_not_running" } else { "setting_off" },
+                    "install_blocked": match (sandboxed, agent) {
+                        (true, _) => "container_not_running",
+                        (false, "claude" | "codex") => "managed",
+                        (false, _) => "setting_off",
+                    },
                     "sandboxed": sandboxed,
                     "container_install_command": container,
                 }),
@@ -466,12 +474,12 @@ mod tests {
 
         // `install_allowed` is false exactly where `install-agent` refuses.
         let cityhall = crate::server::test_support::build_test_app_state_cityhall(vec![
-            session("claude", "claude", None, false),
+            session("opencode", "opencode", None, false),
             session("sandboxed", "claude", None, true),
         ]);
         let read_only = crate::server::test_support::build_test_app_state_configured(
             vec![
-                session("claude", "claude", None, false),
+                session("opencode", "opencode", None, false),
                 session("sandboxed", "claude", None, true),
             ],
             |state| state.read_only = true,
@@ -482,7 +490,7 @@ mod tests {
                 "setting off",
                 false,
                 state.clone(),
-                "claude",
+                "opencode",
                 Some("setting_off"),
             ),
             (
@@ -492,12 +500,12 @@ mod tests {
                 "sandboxed",
                 Some("container_not_running"),
             ),
-            ("setting on", true, state.clone(), "claude", None),
+            ("setting on", true, state.clone(), "opencode", None),
             (
                 "CityHall",
                 true,
                 cityhall.clone(),
-                "claude",
+                "opencode",
                 Some("cityhall"),
             ),
             (
@@ -511,7 +519,7 @@ mod tests {
                 "read-only",
                 true,
                 read_only.clone(),
-                "claude",
+                "opencode",
                 Some("read_only"),
             ),
             (
